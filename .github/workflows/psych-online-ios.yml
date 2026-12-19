@@ -1,0 +1,79 @@
+name: Build Psych Online iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/psych-online-ios.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Checkout Psych Online source
+        uses: actions/checkout@v4
+        with:
+          repository: ArkoseLabsOfficial/Funkin-Psych-Online-Mobile
+          ref: 690c45a20368540bd24146154bb95b43aca0f2a1
+          submodules: recursive
+          lfs: true
+          persist-credentials: false
+      - uses: krdlab/setup-haxe@master
+        with:
+          haxe-version: 4.3.7
+      - name: Configure Xcode
+        run: |
+          if [ -d /Applications/Xcode_16.4.app ]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          fi
+          xcodebuild -version
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/haxelib"
+          haxelib setup "$HOME/haxelib"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('Project.xml')
+          s = p.read_text()
+          assert 'version="8.1.3" name="lime"' in s
+          p.write_text(s.replace('version="8.1.3" name="lime"', 'version="8.2.3" name="lime"'))
+          PY
+          haxelib install hxcpp 4.3.2 --quiet
+          haxelib install lpm --quiet
+          haxelib run lpm install
+          haxelib install lime 8.2.3 --quiet
+          haxelib set lime 8.2.3
+          haxelib list
+      - name: Compile for physical iPhone (unsigned)
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$GITHUB_RUN_ID" > VERSION
+          haxelib run lime build ios -nosign -D HXCPP_ARM64
+      - name: Validate and package IPA
+        run: |
+          set -euo pipefail
+          app="$(find export/release/ios -type d -name 'PsychOnline.app' ! -path '*simulator*' -print -quit)"
+          if [ -z "$app" ]; then
+            echo 'No compiled PsychOnline.app found' >&2
+            exit 1
+          fi
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+          file "$app/$executable"
+          xcrun lipo -verify_arch arm64 "$app/$executable"
+          xcrun vtool -show-build "$app/$executable" | tee /tmp/psych-platform.txt
+          grep -Eq 'platform[[:space:]]+IOS([[:space:]]|$)' /tmp/psych-platform.txt
+          mkdir -p package/Payload output
+          cp -R "$app" package/Payload/
+          (cd package && /usr/bin/zip -qry -y ../output/PsychOnline-0.14.9-unsigned.ipa Payload)
+          unzip -tq output/PsychOnline-0.14.9-unsigned.ipa
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: PsychOnline-iOS
+          path: output/PsychOnline-0.14.9-unsigned.ipa
+          if-no-files-found: error
