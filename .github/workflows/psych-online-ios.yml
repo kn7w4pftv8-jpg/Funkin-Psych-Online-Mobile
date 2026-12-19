@@ -62,14 +62,20 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
           p = Path('.haxelib/hxcpp/4,3,2/project/thirdparty/zlib-1.2.11/zutil.h')
-          s = p.read_text()
-          lines = s.splitlines()
-          matches = [i for i, line in enumerate(lines) if 'define fdopen(fd,mode)' in line and 'NULL' in line]
-          assert len(matches) == 1, 'Unexpected zlib fdopen macro'
-          i = matches[0]
-          lines[i:i+1] = ['#if !defined(__APPLE__)', lines[i], '#endif']
-          p.write_text(chr(10).join(lines) + chr(10))
+          lines = p.read_text().splitlines()
+          out = []
+          count = 0
+          for line in lines:
+              if re.match(r'^\s*#\s*define\s+fdopen\s*\(', line):
+                  print('Guarding legacy macro:', line)
+                  out.extend(['#if !defined(__APPLE__)', line, '#endif'])
+                  count += 1
+              else:
+                  out.append(line)
+          print('Legacy fdopen macros guarded:', count)
+          p.write_text(chr(10).join(out) + chr(10))
           PY
       - name: Compile for physical iPhone (unsigned)
         run: |
