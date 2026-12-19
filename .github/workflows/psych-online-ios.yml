@@ -92,9 +92,9 @@ jobs:
           fi
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
           file "$app/$executable"
-          xcrun lipo -verify_arch arm64 "$app/$executable"
+          xcrun lipo "$app/$executable" -verify_arch arm64
           xcrun vtool -show-build "$app/$executable" | tee /tmp/psych-platform.txt
-          grep -Eq 'platform[[:space:]]+IOS([[:space:]]|$)' /tmp/psych-platform.txt
+          grep -Eiq 'platform[[:space:]]+(IOS|2)([[:space:]]|$)|LC_VERSION_MIN_IPHONEOS' /tmp/psych-platform.txt
           mkdir -p package/Payload output
           cp -R "$app" package/Payload/
           (cd package && /usr/bin/zip -qry -y ../output/PsychOnline-0.14.9-unsigned.ipa Payload)
