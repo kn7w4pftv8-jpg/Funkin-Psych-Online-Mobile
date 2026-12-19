@@ -62,40 +62,14 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
           p = Path('.haxelib/hxcpp/4,3,2/project/thirdparty/zlib-1.2.11/zutil.h')
           s = p.read_text()
-          s, count = re.subn(r'^\s*#\s*define\s+fdopen\(fd,mode\)\s+NULL[^\n]*
-        run: |
-          set -euo pipefail
-          printf '%s\n' "$GITHUB_RUN_ID" > VERSION
-          haxelib run lime build ios -nosign -D HXCPP_ARM64
-      - name: Validate and package IPA
-        run: |
-          set -euo pipefail
-          app="$(find export/release/ios -type d -name 'PsychOnline.app' ! -path '*simulator*' -print -quit)"
-          if [ -z "$app" ]; then
-            echo 'No compiled PsychOnline.app found' >&2
-            exit 1
-          fi
-          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
-          file "$app/$executable"
-          xcrun lipo -verify_arch arm64 "$app/$executable"
-          xcrun vtool -show-build "$app/$executable" | tee /tmp/psych-platform.txt
-          grep -Eq 'platform[[:space:]]+IOS([[:space:]]|$)' /tmp/psych-platform.txt
-          mkdir -p package/Payload output
-          cp -R "$app" package/Payload/
-          (cd package && /usr/bin/zip -qry -y ../output/PsychOnline-0.14.9-unsigned.ipa Payload)
-          unzip -tq output/PsychOnline-0.14.9-unsigned.ipa
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: PsychOnline-iOS
-          path: output/PsychOnline-0.14.9-unsigned.ipa
-          if-no-files-found: error
-, '\n#if !defined(__APPLE__)\n#define fdopen(fd,mode) NULL\n#endif', s, flags=re.M)
-          assert count == 1, 'Unexpected zlib fdopen macro'
-          p.write_text(s)
+          lines = s.splitlines()
+          matches = [i for i, line in enumerate(lines) if 'define fdopen(fd,mode)' in line and 'NULL' in line]
+          assert len(matches) == 1, 'Unexpected zlib fdopen macro'
+          i = matches[0]
+          lines[i:i+1] = ['#if !defined(__APPLE__)', lines[i], '#endif']
+          p.write_text(chr(10).join(lines) + chr(10))
           PY
       - name: Compile for physical iPhone (unsigned)
         run: |
