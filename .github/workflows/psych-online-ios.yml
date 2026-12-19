@@ -49,6 +49,15 @@ jobs:
           haxelib install lime 8.2.3 --quiet
           haxelib set lime 8.2.3
           haxelib list
+      - name: Disable desktop MIDI backend on iOS
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('.haxelib/grig,midi/0,0,12/src/grig/midi/cpp/rtmidi/Build.hx')
+          s = p.read_text()
+          assert 'macos || ios' in s, 'Unexpected RtMidi build configuration'
+          p.write_text(s.replace('macos || ios', 'macos'))
+          PY
       - name: Compile for physical iPhone (unsigned)
         run: |
           set -euo pipefail
