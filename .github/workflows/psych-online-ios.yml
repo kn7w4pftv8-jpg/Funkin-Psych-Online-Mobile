@@ -77,6 +77,78 @@ jobs:
           print('Legacy fdopen macros guarded:', count)
           p.write_text(chr(10).join(out) + chr(10))
           PY
+      - name: Fix iOS startup filesystem and MIDI initialization
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          def edit(path, pairs):
+              p = Path(path)
+              s = p.read_text()
+              for old, new in pairs:
+                  if old not in s:
+                      raise RuntimeError(f"Missing expected source in {path}: {old!r}")
+                  s = s.replace(old, new)
+              p.write_text(s)
+          edit('source/backend/Mods.hx', [
+              ("CoolUtil.coolTextFile('modsList.txt')", "CoolUtil.coolTextFile(#if ios haxe.io.Path.join([lime.system.System.applicationStorageDirectory, 'modsList.txt']) #else 'modsList.txt' #end)"),
+              ("File.saveContent('modsList.txt', fileStr);", """#if ios
+                  var storage = lime.system.System.applicationStorageDirectory;
+                  if (!FileSystem.exists(storage)) FileSystem.createDirectory(storage);
+                  File.saveContent(haxe.io.Path.join([storage, 'modsList.txt']), fileStr);
+                  #else
+                  File.saveContent('modsList.txt', fileStr);
+                  #end"""),
+          ])
+          edit('source/backend/Paths.hx', [
+              ("return 'mods/' + key;", """#if ios
+                  return haxe.io.Path.join([lime.system.System.applicationStorageDirectory, 'mods']) + '/' + key;
+                  #else
+                  return 'mods/' + key;
+                  #end"""),
+          ])
+          edit('source/online/mods/ModDownloader.hx', [
+              ('openfl.filesystem.File.applicationDirectory.nativePath + "/downloads/"', '#if ios haxe.io.Path.join([lime.system.System.applicationStorageDirectory, "downloads"]) + "/" #else openfl.filesystem.File.applicationDirectory.nativePath + "/downloads/" #end'),
+          ])
+          edit('source/online/gui/sidebar/SideUI.hx', [
+              ("for (file in FileSystem.readDirectory('assets/images/sidebar')) {", "if (FileSystem.exists('assets/images/sidebar') && FileSystem.isDirectory('assets/images/sidebar')) for (file in FileSystem.readDirectory('assets/images/sidebar')) {"),
+          ])
+          edit('source/backend/MidiControls.hx', [
+              ('public static function init(?announce:Bool = false) {', 'public static function init(?announce:Bool = false) {\n        #if ios\n        return;\n        #end'),
+          ])
+          edit('source/Main.hx', [
+              ('public static function main():Void\n\t{', '''public static function main():Void
+              {
+                  #if ios
+                  try {
+                      launchGame();
+                  } catch (e:Dynamic) {
+                      var report = Std.string(e) + "\\n" + CallStack.toString(CallStack.exceptionStack(true));
+                      try {
+                          var storage = lime.system.System.applicationStorageDirectory;
+                          if (!FileSystem.exists(storage)) FileSystem.createDirectory(storage);
+                          File.saveContent(Path.join([storage, "startup-crash.txt"]), report);
+                      } catch (ignored:Dynamic) {}
+                      Sys.println(report);
+                      if (Lib.application != null && Lib.application.window != null)
+                          Lib.application.window.alert(report, "Psych Online startup error");
+                  }
+                  #else
+                  launchGame();
+                  #end
+              }
+
+              private static function launchGame():Void
+              {'''),
+              ('path = "./crash/" + "PsychEngine_" + dateNow + ".txt";', '''var crashDir = #if ios Path.join([lime.system.System.applicationStorageDirectory, "crash"]) #else "./crash/" #end;
+                  path = Path.join([crashDir, "PsychEngine_" + dateNow + ".txt"]);'''),
+              ('if (!FileSystem.exists("./crash/"))\n\t\t\tFileSystem.createDirectory("./crash/");\n\t\tFile.saveContent(path, alertMsg);', '''try {
+                      if (!FileSystem.exists(crashDir)) FileSystem.createDirectory(crashDir);
+                      File.saveContent(path, alertMsg);
+                  } catch (logError:Dynamic) {
+                      Sys.println(Std.string(logError));
+                  }'''),
+          ])
+          PY
       - name: Compile for physical iPhone (unsigned)
         run: |
           set -euo pipefail
