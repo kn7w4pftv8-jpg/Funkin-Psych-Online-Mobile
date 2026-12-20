@@ -149,6 +149,195 @@ jobs:
                   }'''),
           ])
           PY
+      - name: Add iPhone touch controls
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          def edit(path, pairs):
+              p = Path(path)
+              s = p.read_text()
+              for old, new in pairs:
+                  assert old in s, (path, old)
+                  s = s.replace(old, new)
+              p.write_text(s)
+          Path('source/backend/MobileControls.hx').write_text(r'''package backend;
+          
+          import flixel.FlxBasic;
+          import flixel.FlxG;
+          import openfl.Lib;
+          import openfl.display.Sprite;
+          import openfl.text.TextField;
+          import openfl.text.TextFormat;
+          import openfl.text.TextFormatAlign;
+          
+          typedef MobileButton = {
+              var x:Float;
+              var y:Float;
+              var w:Float;
+              var h:Float;
+              var label:String;
+              var actions:Array<String>;
+          }
+          
+          @:access(flixel.input.FlxPointer)
+          class MobileControls extends FlxBasic {
+              static var now:Map<String, Bool> = new Map();
+              static var before:Map<String, Bool> = new Map();
+              var layer:Sprite;
+              var buttons:Array<MobileButton> = [];
+              var mode:String = "";
+              var lastDrawing:String = "";
+              var blockedUntilLift:Bool = false;
+          
+              public function new() {
+                  super();
+                  layer = new Sprite();
+                  layer.mouseEnabled = false;
+                  layer.mouseChildren = false;
+                  Lib.current.addChild(layer);
+              }
+          
+              public static function held(action:String):Bool return now.exists(action);
+              public static function down(action:String):Bool return now.exists(action) && !before.exists(action);
+              public static function up(action:String):Bool return !now.exists(action) && before.exists(action);
+          
+              function button(x:Float, y:Float, w:Float, h:Float, label:String, actions:Array<String>):MobileButton {
+                  return {x:x, y:y, w:w, h:h, label:label, actions:actions};
+              }
+          
+              function layout(kind:String):Array<MobileButton> {
+                  return switch (kind) {
+                      case "warning": [
+                          button(.08,.79,.40,.14,"ACCESSIBILITY",["accept"]),
+                          button(.52,.79,.40,.14,"CONTINUE",["back"])
+                      ];
+                      case "play": [
+                          button(.025,.55,.235,.37,"LEFT",["note_left"]),
+                          button(.265,.55,.235,.37,"DOWN",["note_down"]),
+                          button(.505,.55,.235,.37,"UP",["note_up"]),
+                          button(.745,.55,.23,.37,"RIGHT",["note_right"]),
+                          button(.82,.055,.15,.085,"PAUSE",["pause"]),
+                          button(.025,.055,.15,.085,"READY",["accept"])
+                      ];
+                      default: [
+                          button(.025,.79,.095,.14,"LEFT",["ui_left"]),
+                          button(.125,.79,.095,.14,"DOWN",["ui_down"]),
+                          button(.225,.79,.095,.14,"UP",["ui_up"]),
+                          button(.325,.79,.095,.14,"RIGHT",["ui_right"]),
+                          button(.72,.79,.12,.14,"BACK",["back"]),
+                          button(.845,.79,.13,.14,"OK",["accept"])
+                      ];
+                  }
+              }
+          
+              override public function update(elapsed:Float):Void {
+                  super.update(elapsed);
+                  if (FlxG.state == null || FlxG.width <= 0 || FlxG.height <= 0) return;
+                  var kind = FlxG.state is states.FlashingState && FlxG.state.subState == null ? "warning"
+                      : FlxG.state is states.PlayState && FlxG.state.subState == null ? "play" : "menu";
+                  if (kind != mode) {
+                      mode = kind;
+                      buttons = layout(kind);
+                      blockedUntilLift = true;
+                  }
+                  before = now;
+                  now = new Map();
+                  var fingers = false;
+                  for (touch in FlxG.touches.list) {
+                      if (!touch.pressed) continue;
+                      fingers = true;
+                      if (!blockedUntilLift)
+                          mark(touch._globalScreenX / FlxG.width, touch._globalScreenY / FlxG.height);
+                  }
+                  if (!fingers && FlxG.mouse.pressed) {
+                      fingers = true;
+                      if (!blockedUntilLift)
+                          mark(FlxG.mouse._globalScreenX / FlxG.width, FlxG.mouse._globalScreenY / FlxG.height);
+                  }
+                  if (!fingers) blockedUntilLift = false;
+                  redraw();
+              }
+          
+              function mark(x:Float, y:Float):Void {
+                  for (b in buttons)
+                      if (x >= b.x && x <= b.x+b.w && y >= b.y && y <= b.y+b.h)
+                          for (action in b.actions) now.set(action, true);
+              }
+          
+              function redraw():Void {
+                  if (layer.stage == null) return;
+                  var w:Float = FlxG.width * FlxG.scaleMode.scale.x;
+                  var h:Float = FlxG.height * FlxG.scaleMode.scale.y;
+                  var signature = mode + ":" + w + ":" + h;
+                  for (b in buttons) signature += held(b.actions[0]) ? "1" : "0";
+                  layer.x = FlxG.game.x;
+                  layer.y = FlxG.game.y;
+                  if (layer.parent != null && layer.parent.getChildIndex(layer) != layer.parent.numChildren-1)
+                      layer.parent.setChildIndex(layer, layer.parent.numChildren-1);
+                  if (lastDrawing == signature) return;
+                  lastDrawing = signature;
+                  layer.graphics.clear();
+                  while (layer.numChildren > 0) layer.removeChildAt(0);
+                  for (b in buttons) {
+                      var on = held(b.actions[0]);
+                      var opacity = mode == "play" ? (on ? .60 : .14) : (on ? .85 : .67);
+                      layer.graphics.lineStyle(2, 0xFFFFFF, on ? .95 : .52);
+                      layer.graphics.beginFill(on ? 0x4B85C7 : 0x202733, opacity);
+                      layer.graphics.drawRoundRect(b.x*w,b.y*h,b.w*w,b.h*h,12,12);
+                      layer.graphics.endFill();
+                      var txt = new TextField();
+                      txt.selectable = false;
+                      txt.mouseEnabled = false;
+                      var fontSize = Std.int(Math.max(12, Math.min(h*.035,b.w*w/Math.max(4,b.label.length)*1.4)));
+                      var fmt = new TextFormat("_sans",fontSize,0xFFFFFF,true);
+                      fmt.align = TextFormatAlign.CENTER;
+                      txt.defaultTextFormat = fmt;
+                      txt.width = b.w*w;
+                      txt.height = fontSize+10;
+                      txt.text = b.label;
+                      txt.x = b.x*w;
+                      txt.y = b.y*h + (b.h*h-txt.height)*.5;
+                      txt.alpha = mode == "play" && !on ? .65 : 1;
+                      layer.addChild(txt);
+                  }
+              }
+          }
+          ''')
+          edit('source/Main.hx', [
+              ('Lib.current.addChild(alertSprite);', '''Lib.current.addChild(alertSprite);
+                  #if ios
+                  FlxG.plugins.add(new backend.MobileControls());
+                  #end'''),
+          ])
+          edit('source/backend/Controls.hx', [
+              ('public function justPressed(key:String)\n\t{', '''public function justPressed(key:String)
+              {
+                  #if ios
+                  if (backend.MobileControls.down(key)) { controllerMode = true; return true; }
+                  #end'''),
+              ('public function pressed(key:String)\n\t{', '''public function pressed(key:String)
+              {
+                  #if ios
+                  if (backend.MobileControls.held(key)) { controllerMode = true; return true; }
+                  #end'''),
+              ('public function justReleased(key:String)\n\t{', '''public function justReleased(key:String)
+              {
+                  #if ios
+                  if (backend.MobileControls.up(key)) { controllerMode = true; return true; }
+                  #end'''),
+          ])
+          edit('source/states/FlashingState.hx', [
+              ('"Press ENTER to check Accessibility Settings.\\n" +', '#if ios "Tap ACCESSIBILITY to check settings.\\n" + #else "Press ENTER to check Accessibility Settings.\\n" + #end'),
+              ('"Press ESCAPE to ignore this message.\\n\\n" +', '#if ios "Tap CONTINUE to proceed.\\n\\n" + #else "Press ESCAPE to ignore this message.\\n\\n" + #end'),
+              ("openSubState(new options.VisualsUISubState('Accessibility'));", """#if ios
+                      var settings = new options.VisualsUISubState('Accessibility');
+                      settings.closeCallback = function() { FlxG.switchState(() -> new TitleState()); };
+                      openSubState(settings);
+                      #else
+                      openSubState(new options.VisualsUISubState('Accessibility'));"""),
+              ('});\n\t\t\t\t} else {', '});\n                    #end\n\t\t\t\t} else {'),
+          ])
+          PY
       - name: Compile for physical iPhone (unsigned)
         run: |
           set -euo pipefail
