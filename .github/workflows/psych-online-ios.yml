@@ -327,8 +327,8 @@ jobs:
                   #end'''),
           ])
           edit('source/states/FlashingState.hx', [
-              ('"Press ENTER to check Accessibility Settings.\\n" +', '#if ios "Tap ACCESSIBILITY to check settings.\\n" + #else "Press ENTER to check Accessibility Settings.\\n" + #end'),
-              ('"Press ESCAPE to ignore this message.\\n\\n" +', '#if ios "Tap CONTINUE to proceed.\\n\\n" + #else "Press ESCAPE to ignore this message.\\n\\n" + #end'),
+              ('Press ENTER to check Accessibility Settings.', 'Tap ACCESSIBILITY to check settings.'),
+              ('Press ESCAPE to ignore this message.', 'Tap CONTINUE to proceed.'),
               ("openSubState(new options.VisualsUISubState('Accessibility'));", """#if ios
                       var settings = new options.VisualsUISubState('Accessibility');
                       settings.closeCallback = function() { FlxG.switchState(() -> new TitleState()); };
