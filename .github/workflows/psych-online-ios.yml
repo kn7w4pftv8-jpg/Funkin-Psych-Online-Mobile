@@ -395,6 +395,164 @@ jobs:
           s = s.replace(old, old + '\n\t\tif (_transform == null) _transform = new SoundTransform();')
           p.write_text(s)
           PY
+      - name: Touch-first menus and bundled audio
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path('source/backend/MobileControls.hx')
+          s=p.read_text()
+          def sub(old,new):
+              global s
+              assert old in s, old
+              s=s.replace(old,new,1)
+          sub('var layer:Sprite;', '''var layer:Sprite;
+              var dots:Array<{x:Float,y:Float}> = [];
+              var dotLayer:Sprite;
+              var startX:Float = 0;
+              var startY:Float = 0;
+              var swiping:Bool = false;
+              var swipeUsed:Bool = false;''')
+          sub('Lib.current.addChild(layer);','''Lib.current.addChild(layer);
+                  dotLayer = new Sprite();
+                  dotLayer.mouseEnabled = false;
+                  dotLayer.mouseChildren = false;''')
+          s,n=re.subn(r'default: \[\s*button\(\.025,\.79,.*?\];', '''case "title": [];
+                      case "direct": [button(.91,.04,.065,.115,"BACK",["back"])];
+                      default: [
+                          button(.91,.04,.065,.115,"BACK",["back"]),
+                          button(.86,.82,.105,.13,"OK",["accept"])
+                      ];''',s,count=1,flags=re.S)
+          assert n==1
+          sub(': "menu";',''': FlxG.state.subState != null ? "menu"
+                      : FlxG.state is states.TitleState ? "title"
+                      : FlxG.state is states.MainMenuState || FlxG.state is online.states.OnlineState ? "direct"
+                      : "menu";''')
+          sub('var fingers = false;', '''var fingers = false;
+                  dots = [];
+                  FlxG.mouse.visible = false;''')
+          s,n=re.subn(r'if \(!blockedUntilLift\)\s+mark\(touch\._globalScreenX / FlxG\.width, touch\._globalScreenY / FlxG\.height\);','''var px = touch._globalScreenX / FlxG.width;
+                      var py = touch._globalScreenY / FlxG.height;
+                      dots.push({x:px,y:py});
+                      if (!blockedUntilLift) mark(px,py);''',s,count=1)
+          assert n==1
+          sub('if (!fingers) blockedUntilLift = false;', '''if (!fingers) {
+                      blockedUntilLift = false;
+                      swiping = false;
+                      swipeUsed = false;
+                  } else if (mode == "menu" && dots.length > 0 && !blockedUntilLift) {
+                      var pt = dots[0];
+                      if (!swiping) {
+                          swiping = true;
+                          startX = pt.x;
+                          startY = pt.y;
+                          swipeUsed = now.exists("accept") || now.exists("back");
+                      } else if (!swipeUsed) {
+                          var dx = pt.x - startX;
+                          var dy = pt.y - startY;
+                          if (Math.abs(dx) > .055 || Math.abs(dy) > .075) {
+                              now.set(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "ui_right" : "ui_left") : (dy > 0 ? "ui_down" : "ui_up"),true);
+                              swipeUsed = true;
+                          }
+                      }
+                  }''')
+          sub('if (lastDrawing == signature) return;', '''for (dot in dots) signature += ":" + dot.x + "," + dot.y;
+                  if (lastDrawing == signature) return;''')
+          sub('var iconData = arrowIcon(b.label, on);','''if (b.label == "BACK" || b.label == "OK") {
+                          var cx = (b.x + b.w*.5)*w;
+                          var cy = (b.y + b.h*.5)*h;
+                          var u = Math.min(b.w*w,b.h*h)*.39;
+                          var g = layer.graphics;
+                          g.lineStyle(4,0x101018,1);
+                          g.beginFill(on ? 0x65BFFF : 0xFFFFFF,1);
+                          g.drawRoundRect(cx-u,cy-u,u*2,u*2,u*.35,u*.35);
+                          g.endFill();
+                          g.lineStyle(Math.max(3,u*.16),0x101018,1);
+                          if (b.label == "BACK") {
+                              g.moveTo(cx+u*.48,cy+u*.35);
+                              g.curveTo(cx+u*.96,cy-u*.8,cx-u*.48,cy-u*.15);
+                              g.lineTo(cx-u*.63,cy-u*.6);
+                              g.moveTo(cx-u*.48,cy-u*.15);
+                              g.lineTo(cx+u*.02,cy-u*.2);
+                          } else {
+                              g.moveTo(cx-u*.48,cy);
+                              g.lineTo(cx-u*.12,cy+u*.36);
+                              g.lineTo(cx+u*.52,cy-u*.43);
+                          }
+                          continue;
+                      }
+                      var iconData = arrowIcon(b.label, on);''')
+          pos=s.index('}',s.index('layer.addChild(txt);'))+1
+          s=s[:pos]+'''
+                  dotLayer.graphics.clear();
+                  for (dot in dots) {
+                      var radius = Math.max(5,h*.014);
+                      dotLayer.graphics.lineStyle(2,0xB8E7FF,.9);
+                      dotLayer.graphics.beginFill(0x268EFF,.72);
+                      dotLayer.graphics.drawCircle(dot.x*w,dot.y*h,radius);
+                      dotLayer.graphics.endFill();
+                  }
+                  layer.addChild(dotLayer);'''+s[pos:]
+          p.write_text(s)
+          def edit(path,old,new):
+              p=Path(path)
+              s=p.read_text()
+              assert old in s,(path,old)
+              p.write_text(s.replace(old,new,1))
+          edit('source/states/MainMenuState.hx','if (controls.ACCEPT || (FlxG.mouse.justPressed && FlxG.mouse.overlaps(menuItems.members[curSelected])))','''var tappedMenu = false;
+                      #if ios
+                      for (touch in FlxG.touches.list) if (touch.justPressed) {
+                          for (spr in menuItems.members) if (spr != null && touch.overlaps(spr,spr.camera)) {
+                              changeItem(spr.ID-curSelected);
+                              tappedMenu = true;
+                              break;
+                          }
+                      }
+                      #end
+                      if (controls.ACCEPT || tappedMenu || (FlxG.mouse.justPressed && FlxG.mouse.overlaps(menuItems.members[curSelected])))''')
+          edit('source/online/states/OnlineState.hx','if (controls.ACCEPT || (FlxG.mouse.justPressed && mouseInItems)) {','''var tappedItem = false;
+                      #if ios
+                      for (touch in FlxG.touches.list) if (touch.justPressed) {
+                          for (item in items) if (touch.overlaps(item,item.camera)) {
+                              changeSelection(item.ID-curSelected);
+                              tappedItem = true;
+                              break;
+                          }
+                      }
+                      #end
+                      if (controls.ACCEPT || tappedItem || (FlxG.mouse.justPressed && mouseInItems)) {''')
+          edit('source/backend/Paths.hx',"var gottenPath:String = getPath('$path/$key.$SOUND_EXT', SOUND, library);",'''var gottenPath:String = getPath('$path/$key.$SOUND_EXT', SOUND, library);
+                  #if ios
+                  var assetPath = path == "songs" ? 'songs:assets/songs/$key.$SOUND_EXT' : gottenPath;
+                  if (currentTrackedSounds.exists(assetPath)) {
+                      localTrackedAssets.push(assetPath);
+                      return currentTrackedSounds.get(assetPath);
+                  }
+                  var bundled:Sound = null;
+                  try {
+                      if (OpenFlAssets.exists(assetPath,SOUND) || OpenFlAssets.exists(assetPath,MUSIC))
+                          bundled = OpenFlAssets.getSound(assetPath);
+                  } catch (e:Dynamic) { Log.warn("iOS audio asset: " + Std.string(e)); }
+                  if (bundled == null || bundled.length <= 0) {
+                      var relative = assetPath.substring(assetPath.indexOf(":")+1);
+                      var absolute = haxe.io.Path.join([openfl.filesystem.File.applicationDirectory.nativePath,relative]);
+                      try {
+                          if (FileSystem.exists(absolute)) bundled = Sound.fromFile(absolute);
+                      } catch (e:Dynamic) { Log.warn("iOS audio file: " + Std.string(e)); }
+                  }
+                  if (bundled != null && bundled.length > 0) {
+                      currentTrackedSounds.set(assetPath,bundled);
+                      localTrackedAssets.push(assetPath);
+                      return bundled;
+                  }
+                  #end''')
+          edit('source/states/MainMenuState.hx','FlxG.mouse.visible = true;', '''#if ios
+                  if (FlxG.sound.music == null || !FlxG.sound.music.playing) states.TitleState.playFreakyMusic(0.7);
+                  #end
+                  FlxG.mouse.visible = true;''')
+          edit('source/states/MainMenuState.hx','if (FlxG.sound.music.volume < 0.8)','if (FlxG.sound.music != null && FlxG.sound.music.volume < 0.8)')
+          edit('source/online/states/OnlineState.hx','presenceInfo.visible = false;', 'if (presenceInfo != null) presenceInfo.visible = false;')
+          PY
       - name: Compile for physical iPhone (unsigned)
         run: |
           set -euo pipefail
