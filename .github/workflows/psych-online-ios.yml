@@ -184,6 +184,7 @@ jobs:
               static var now:Map<String, Bool> = new Map();
               static var before:Map<String, Bool> = new Map();
               var layer:Sprite;
+              var iconCache:Map<String, openfl.display.BitmapData> = new Map();
               var buttons:Array<MobileButton> = [];
               var mode:String = "";
               var lastDrawing:String = "";
@@ -264,6 +265,30 @@ jobs:
                           for (action in b.actions) now.set(action, true);
               }
           
+              function arrowIcon(label:String, on:Bool):openfl.display.BitmapData {
+                  if (["LEFT","DOWN","UP","RIGHT"].indexOf(label) < 0) return null;
+                  var key = label + (on ? ":pressed" : ":static");
+                  if (iconCache.exists(key)) return iconCache.get(key);
+                  var data:openfl.display.BitmapData = null;
+                  try {
+                      var atlas = Paths.getSparrowAtlas("noteSkins/NOTE_assets");
+                      if (atlas != null) {
+                          var prefix = on ? label.toLowerCase() + " press" : "arrow" + label;
+                          for (frame in atlas.frames) {
+                              if (frame.name != null && StringTools.startsWith(frame.name, prefix)) {
+                                  data = frame.paint();
+                                  break;
+                              }
+                          }
+                      }
+                  } catch (e:Dynamic) {
+                      Log.warn("Mobile control icon: " + Std.string(e));
+                  }
+                  if (data == null && on) data = arrowIcon(label, false);
+                  iconCache.set(key, data);
+                  return data;
+              }
+
               function redraw():Void {
                   if (layer.stage == null) return;
                   var w:Float = FlxG.width * FlxG.scaleMode.scale.x;
@@ -285,11 +310,30 @@ jobs:
                       layer.graphics.beginFill(on ? 0x4B85C7 : 0x202733, opacity);
                       layer.graphics.drawRoundRect(b.x*w,b.y*h,b.w*w,b.h*h,12,12);
                       layer.graphics.endFill();
+                      var iconData = arrowIcon(b.label, on);
+                      if (iconData != null) {
+                          var icon = new openfl.display.Bitmap(iconData);
+                          var scale = Math.min(b.w*w*.65 / iconData.width, b.h*h*.65 / iconData.height);
+                          icon.scaleX = icon.scaleY = scale;
+                          icon.x = b.x*w + (b.w*w-icon.width)*.5;
+                          icon.y = b.y*h + (b.h*h-icon.height)*.5;
+                          icon.smoothing = true;
+                          icon.alpha = mode == "play" && !on ? .65 : 1;
+                          layer.addChild(icon);
+                          continue;
+                      }
                       var txt = new TextField();
                       txt.selectable = false;
                       txt.mouseEnabled = false;
                       var fontSize = Std.int(Math.max(12, Math.min(h*.035,b.w*w/Math.max(4,b.label.length)*1.4)));
                       var fmt = new TextFormat("_sans",fontSize,0xFFFFFF,true);
+                      try {
+                          var font = openfl.Assets.getFont("assets/fonts/vcr.ttf");
+                          if (font != null) {
+                              fmt.font = font.fontName;
+                              txt.embedFonts = true;
+                          }
+                      } catch (e:Dynamic) {}
                       fmt.align = TextFormatAlign.CENTER;
                       txt.defaultTextFormat = fmt;
                       txt.width = b.w*w;
@@ -337,6 +381,19 @@ jobs:
                       openSubState(new options.VisualsUISubState('Accessibility'));"""),
               ('});\n\t\t\t\t} else {', '});\n                    #end\n\t\t\t\t} else {'),
           ])
+          PY
+      - name: Fix null sound transform on iOS
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          candidates = list(Path('.haxelib').glob('flixel/5,8,0/flixel/sound/FlxSound.hx'))
+          assert len(candidates) == 1, candidates
+          p = candidates[0]
+          s = p.read_text()
+          old = 'function updateTransform():Void\n\t{'
+          assert s.count(old) == 1
+          s = s.replace(old, old + '\n\t\tif (_transform == null) _transform = new SoundTransform();')
+          p.write_text(s)
           PY
       - name: Compile for physical iPhone (unsigned)
         run: |
