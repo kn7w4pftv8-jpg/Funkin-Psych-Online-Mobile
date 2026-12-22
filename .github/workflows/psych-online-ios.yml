@@ -700,6 +700,21 @@ jobs:
           xcrun lipo "$app/$executable" -verify_arch arm64
           xcrun vtool -show-build "$app/$executable" | tee /tmp/psych-platform.txt
           grep -Eiq 'platform[[:space:]]+(IOS|2)([[:space:]]|$)|LC_VERSION_MIN_IPHONEOS' /tmp/psych-platform.txt
+          # Lime can embed resources instead of leaving loose files for the iOS fallback.
+          # Follow Project.xml's preload -> assets mapping, preserving shared and songs.
+          for asset in music/freakyMenu.ogg sounds/confirmMenu.ogg sounds/scrollMenu.ogg sounds/cancelMenu.ogg songs/tutorial/Inst.ogg shared/images/noteSkins/NOTE_assets.png shared/images/noteSkins/NOTE_assets.xml; do
+            case "$asset" in
+              shared/*|songs/*) src="assets/$asset" ;;
+              *) src="assets/preload/$asset" ;;
+            esac
+            dst="$app/assets/$asset"
+            if ! cmp -s "$src" "$dst"; then
+              echo "Staging $src as $dst"
+              mkdir -p "$(dirname "$dst")"
+              cp -f "$src" "$dst"
+              cmp "$src" "$dst"
+            fi
+          done
           # Make sure the iPhone app actually contains audio and both parts of the button atlas.
           for audio in music/freakyMenu sounds/confirmMenu sounds/scrollMenu sounds/cancelMenu songs/tutorial/Inst; do
             test "$(head -c 4 "$app/assets/$audio.ogg")" = OggS || { echo "::error::Missing or invalid $audio.ogg"; exit 1; }
