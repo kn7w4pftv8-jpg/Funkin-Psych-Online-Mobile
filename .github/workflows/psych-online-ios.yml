@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   ios:
-    runs-on: macos-15
+    # The Intel host can cross-compile arm64 with Xcode 16.4.
+    runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
       - name: Checkout Psych Online source
@@ -161,7 +162,7 @@ jobs:
                   s = s.replace(old, new)
               p.write_text(s)
           Path('source/backend/MobileControls.hx').write_text(r'''package backend;
-          
+
           import flixel.FlxBasic;
           import flixel.FlxG;
           import openfl.Lib;
@@ -169,7 +170,7 @@ jobs:
           import openfl.text.TextField;
           import openfl.text.TextFormat;
           import openfl.text.TextFormatAlign;
-          
+
           typedef MobileButton = {
               var x:Float;
               var y:Float;
@@ -178,34 +179,44 @@ jobs:
               var label:String;
               var actions:Array<String>;
           }
-          
+
           @:access(flixel.input.FlxPointer)
           class MobileControls extends FlxBasic {
               static var now:Map<String, Bool> = new Map();
               static var before:Map<String, Bool> = new Map();
               var layer:Sprite;
+              var dots:Array<Sprite> = [];
+              var activeDots:Int = 0;
+              var dotLayer:Sprite;
+              var startX:Float = 0;
+              var startY:Float = 0;
+              var swiping:Bool = false;
+              var swipeUsed:Bool = false;
               var iconCache:Map<String, openfl.display.BitmapData> = new Map();
               var buttons:Array<MobileButton> = [];
               var mode:String = "";
               var lastDrawing:String = "";
               var blockedUntilLift:Bool = false;
-          
+
               public function new() {
                   super();
                   layer = new Sprite();
                   layer.mouseEnabled = false;
                   layer.mouseChildren = false;
                   Lib.current.addChild(layer);
+                  dotLayer = new Sprite();
+                  dotLayer.mouseEnabled = false;
+                  dotLayer.mouseChildren = false;
               }
-          
+
               public static function held(action:String):Bool return now.exists(action);
               public static function down(action:String):Bool return now.exists(action) && !before.exists(action);
               public static function up(action:String):Bool return !now.exists(action) && before.exists(action);
-          
+
               function button(x:Float, y:Float, w:Float, h:Float, label:String, actions:Array<String>):MobileButton {
                   return {x:x, y:y, w:w, h:h, label:label, actions:actions};
               }
-          
+
               function layout(kind:String):Array<MobileButton> {
                   return switch (kind) {
                       case "warning": [
@@ -220,22 +231,23 @@ jobs:
                           button(.82,.055,.15,.085,"PAUSE",["pause"]),
                           button(.025,.055,.15,.085,"READY",["accept"])
                       ];
+                      case "title": [];
+                      case "direct": [button(.91,.04,.065,.115,"BACK",["back"])];
                       default: [
-                          button(.025,.79,.095,.14,"LEFT",["ui_left"]),
-                          button(.125,.79,.095,.14,"DOWN",["ui_down"]),
-                          button(.225,.79,.095,.14,"UP",["ui_up"]),
-                          button(.325,.79,.095,.14,"RIGHT",["ui_right"]),
-                          button(.72,.79,.12,.14,"BACK",["back"]),
-                          button(.845,.79,.13,.14,"OK",["accept"])
+                          button(.91,.04,.065,.115,"BACK",["back"]),
+                          button(.86,.82,.105,.13,"OK",["accept"])
                       ];
                   }
               }
-          
+
               override public function update(elapsed:Float):Void {
                   super.update(elapsed);
                   if (FlxG.state == null || FlxG.width <= 0 || FlxG.height <= 0) return;
                   var kind = FlxG.state is states.FlashingState && FlxG.state.subState == null ? "warning"
-                      : FlxG.state is states.PlayState && FlxG.state.subState == null ? "play" : "menu";
+                      : FlxG.state is states.PlayState && FlxG.state.subState == null ? "play" : FlxG.state.subState != null ? "menu"
+                      : FlxG.state is states.TitleState ? "title"
+                      : FlxG.state is states.MainMenuState || FlxG.state is online.states.OnlineState || FlxG.state is options.OptionsState ? "direct"
+                      : "menu";
                   if (kind != mode) {
                       mode = kind;
                       buttons = layout(kind);
@@ -244,34 +256,83 @@ jobs:
                   before = now;
                   now = new Map();
                   var fingers = false;
+                  activeDots = 0;
+                  FlxG.mouse.visible = false;
                   for (touch in FlxG.touches.list) {
                       if (!touch.pressed) continue;
                       fingers = true;
-                      if (!blockedUntilLift)
-                          mark(touch._globalScreenX / FlxG.width, touch._globalScreenY / FlxG.height);
+                      var px = touch._globalScreenX / FlxG.width;
+                      var py = touch._globalScreenY / FlxG.height;
+                      showDot(px,py);
+                      if (!blockedUntilLift && (mode == "play" || touch.justPressed)) mark(px,py);
                   }
                   if (!fingers && FlxG.mouse.pressed) {
                       fingers = true;
-                      if (!blockedUntilLift)
-                          mark(FlxG.mouse._globalScreenX / FlxG.width, FlxG.mouse._globalScreenY / FlxG.height);
+                      var mx = FlxG.mouse._globalScreenX / FlxG.width;
+                      var my = FlxG.mouse._globalScreenY / FlxG.height;
+                      showDot(mx,my);
+                      if (!blockedUntilLift && (mode == "play" || FlxG.mouse.justPressed)) mark(mx,my);
                   }
-                  if (!fingers) blockedUntilLift = false;
+                  for (i in activeDots...dots.length) dots[i].visible = false;
+                  if (!fingers) {
+                      blockedUntilLift = false;
+                      swiping = false;
+                      swipeUsed = false;
+                  } else if (mode == "menu" && activeDots > 0 && !blockedUntilLift) {
+                      var nx = dots[0].x / (FlxG.width * FlxG.scaleMode.scale.x);
+                      var ny = dots[0].y / (FlxG.height * FlxG.scaleMode.scale.y);
+                      if (!swiping) {
+                          swiping = true;
+                          startX = nx;
+                          startY = ny;
+                          swipeUsed = now.exists("accept") || now.exists("back");
+                      } else if (!swipeUsed) {
+                          var dx = nx - startX;
+                          var dy = ny - startY;
+                          if (Math.abs(dx) > .055 || Math.abs(dy) > .075) {
+                              now.set(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "ui_right" : "ui_left") : (dy > 0 ? "ui_down" : "ui_up"),true);
+                              swipeUsed = true;
+                          }
+                      }
+                  }
                   redraw();
               }
-          
+
+              // A moving finger only moves a cached sprite. Leave the controls in place.
+              function showDot(x:Float, y:Float):Void {
+                  if (activeDots == dots.length) {
+                      var circle = new Sprite();
+                      circle.mouseEnabled = false;
+                      circle.graphics.lineStyle(2,0xB8E7FF,.95);
+                      circle.graphics.beginFill(0x268EFF,.76);
+                      circle.graphics.drawCircle(0,0,12);
+                      circle.graphics.endFill();
+                      dots.push(circle);
+                      dotLayer.addChild(circle);
+                  }
+                  var dot = dots[activeDots++];
+                  var height = FlxG.height * FlxG.scaleMode.scale.y;
+                  dot.visible = true;
+                  dot.x = x * FlxG.width * FlxG.scaleMode.scale.x;
+                  dot.y = y * height;
+                  dot.scaleX = dot.scaleY = Math.max(6,height*.016) / 12;
+              }
+
               function mark(x:Float, y:Float):Void {
                   for (b in buttons)
                       if (x >= b.x && x <= b.x+b.w && y >= b.y && y <= b.y+b.h)
                           for (action in b.actions) now.set(action, true);
               }
-          
+
               function arrowIcon(label:String, on:Bool):openfl.display.BitmapData {
                   if (["LEFT","DOWN","UP","RIGHT"].indexOf(label) < 0) return null;
                   var key = label + (on ? ":pressed" : ":static");
                   if (iconCache.exists(key)) return iconCache.get(key);
                   var data:openfl.display.BitmapData = null;
                   try {
-                      var atlas = Paths.getSparrowAtlas("noteSkins/NOTE_assets");
+                      var sheet = Paths.image("noteSkins/NOTE_assets","shared");
+                      var xml = openfl.Assets.getText("shared:assets/shared/images/noteSkins/NOTE_assets.xml");
+                      var atlas = flixel.graphics.frames.FlxAtlasFrames.fromSparrow(sheet,xml);
                       if (atlas != null) {
                           var prefix = on ? label.toLowerCase() + " press" : "arrow" + label;
                           for (frame in atlas.frames) {
@@ -305,11 +366,37 @@ jobs:
                   while (layer.numChildren > 0) layer.removeChildAt(0);
                   for (b in buttons) {
                       var on = held(b.actions[0]);
-                      var opacity = mode == "play" ? (on ? .60 : .14) : (on ? .85 : .67);
-                      layer.graphics.lineStyle(2, 0xFFFFFF, on ? .95 : .52);
-                      layer.graphics.beginFill(on ? 0x4B85C7 : 0x202733, opacity);
-                      layer.graphics.drawRoundRect(b.x*w,b.y*h,b.w*w,b.h*h,12,12);
-                      layer.graphics.endFill();
+                      if (b.label != "BACK" && b.label != "OK") {
+                          var opacity = mode == "play" ? (on ? .60 : .14) : (on ? .85 : .67);
+                          layer.graphics.lineStyle(2, 0xFFFFFF, on ? .95 : .52);
+                          layer.graphics.beginFill(on ? 0x4B85C7 : 0x202733, opacity);
+                          layer.graphics.drawRoundRect(b.x*w,b.y*h,b.w*w,b.h*h,12,12);
+                          layer.graphics.endFill();
+                      }
+                      if (b.label == "BACK" || b.label == "OK") {
+                          var cx = (b.x + b.w*.5)*w;
+                          var cy = (b.y + b.h*.5)*h;
+                          var u = Math.min(b.w*w,b.h*h)*.39;
+                          var g = layer.graphics;
+                          g.lineStyle(4,0x101018,1);
+                          g.beginFill(on ? 0x65BFFF : 0xFFFFFF,1);
+                          g.drawRoundRect(cx-u,cy-u,u*2,u*2,u*.35,u*.35);
+                          g.endFill();
+                          g.lineStyle(Math.max(3,u*.16),0x101018,1);
+                          if (b.label == "BACK") {
+                              g.moveTo(cx+u*.54,cy+u*.45);
+                              g.curveTo(cx+u*.54,cy-u*.21,cx-u*.12,cy-u*.21);
+                              g.lineTo(cx-u*.56,cy-u*.21);
+                              g.moveTo(cx-u*.18,cy-u*.59);
+                              g.lineTo(cx-u*.56,cy-u*.21);
+                              g.lineTo(cx-u*.18,cy+u*.17);
+                          } else {
+                              g.moveTo(cx-u*.48,cy);
+                              g.lineTo(cx-u*.12,cy+u*.36);
+                              g.lineTo(cx+u*.52,cy-u*.43);
+                          }
+                          continue;
+                      }
                       var iconData = arrowIcon(b.label, on);
                       if (iconData != null) {
                           var icon = new openfl.display.Bitmap(iconData);
@@ -344,6 +431,7 @@ jobs:
                       txt.alpha = mode == "play" && !on ? .65 : 1;
                       layer.addChild(txt);
                   }
+                  layer.addChild(dotLayer);
               }
           }
           ''')
@@ -399,101 +487,6 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
-          p=Path('source/backend/MobileControls.hx')
-          s=p.read_text()
-          def sub(old,new):
-              global s
-              assert old in s, old
-              s=s.replace(old,new,1)
-          sub('var layer:Sprite;', '''var layer:Sprite;
-              var dots:Array<{x:Float,y:Float}> = [];
-              var dotLayer:Sprite;
-              var startX:Float = 0;
-              var startY:Float = 0;
-              var swiping:Bool = false;
-              var swipeUsed:Bool = false;''')
-          sub('Lib.current.addChild(layer);','''Lib.current.addChild(layer);
-                  dotLayer = new Sprite();
-                  dotLayer.mouseEnabled = false;
-                  dotLayer.mouseChildren = false;''')
-          s,n=re.subn(r'default: \[\s*button\(\.025,\.79,.*?\];', '''case "title": [];
-                      case "direct": [button(.91,.04,.065,.115,"BACK",["back"])];
-                      default: [
-                          button(.91,.04,.065,.115,"BACK",["back"]),
-                          button(.86,.82,.105,.13,"OK",["accept"])
-                      ];''',s,count=1,flags=re.S)
-          assert n==1
-          sub(': "menu";',''': FlxG.state.subState != null ? "menu"
-                      : FlxG.state is states.TitleState ? "title"
-                      : FlxG.state is states.MainMenuState || FlxG.state is online.states.OnlineState ? "direct"
-                      : "menu";''')
-          sub('var fingers = false;', '''var fingers = false;
-                  dots = [];
-                  FlxG.mouse.visible = false;''')
-          s,n=re.subn(r'if \(!blockedUntilLift\)\s+mark\(touch\._globalScreenX / FlxG\.width, touch\._globalScreenY / FlxG\.height\);','''var px = touch._globalScreenX / FlxG.width;
-                      var py = touch._globalScreenY / FlxG.height;
-                      dots.push({x:px,y:py});
-                      if (!blockedUntilLift) mark(px,py);''',s,count=1)
-          assert n==1
-          sub('if (!fingers) blockedUntilLift = false;', '''if (!fingers) {
-                      blockedUntilLift = false;
-                      swiping = false;
-                      swipeUsed = false;
-                  } else if (mode == "menu" && dots.length > 0 && !blockedUntilLift) {
-                      var pt = dots[0];
-                      if (!swiping) {
-                          swiping = true;
-                          startX = pt.x;
-                          startY = pt.y;
-                          swipeUsed = now.exists("accept") || now.exists("back");
-                      } else if (!swipeUsed) {
-                          var dx = pt.x - startX;
-                          var dy = pt.y - startY;
-                          if (Math.abs(dx) > .055 || Math.abs(dy) > .075) {
-                              now.set(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "ui_right" : "ui_left") : (dy > 0 ? "ui_down" : "ui_up"),true);
-                              swipeUsed = true;
-                          }
-                      }
-                  }''')
-          sub('if (lastDrawing == signature) return;', '''for (dot in dots) signature += ":" + dot.x + "," + dot.y;
-                  if (lastDrawing == signature) return;''')
-          sub('var iconData = arrowIcon(b.label, on);','''if (b.label == "BACK" || b.label == "OK") {
-                          var cx = (b.x + b.w*.5)*w;
-                          var cy = (b.y + b.h*.5)*h;
-                          var u = Math.min(b.w*w,b.h*h)*.39;
-                          var g = layer.graphics;
-                          g.lineStyle(4,0x101018,1);
-                          g.beginFill(on ? 0x65BFFF : 0xFFFFFF,1);
-                          g.drawRoundRect(cx-u,cy-u,u*2,u*2,u*.35,u*.35);
-                          g.endFill();
-                          g.lineStyle(Math.max(3,u*.16),0x101018,1);
-                          if (b.label == "BACK") {
-                              g.moveTo(cx+u*.48,cy+u*.35);
-                              g.curveTo(cx+u*.96,cy-u*.8,cx-u*.48,cy-u*.15);
-                              g.lineTo(cx-u*.63,cy-u*.6);
-                              g.moveTo(cx-u*.48,cy-u*.15);
-                              g.lineTo(cx+u*.02,cy-u*.2);
-                          } else {
-                              g.moveTo(cx-u*.48,cy);
-                              g.lineTo(cx-u*.12,cy+u*.36);
-                              g.lineTo(cx+u*.52,cy-u*.43);
-                          }
-                          continue;
-                      }
-                      var iconData = arrowIcon(b.label, on);''')
-          pos=s.index('}',s.index('layer.addChild(txt);'))+1
-          s=s[:pos]+'''
-                  dotLayer.graphics.clear();
-                  for (dot in dots) {
-                      var radius = Math.max(5,h*.014);
-                      dotLayer.graphics.lineStyle(2,0xB8E7FF,.9);
-                      dotLayer.graphics.beginFill(0x268EFF,.72);
-                      dotLayer.graphics.drawCircle(dot.x*w,dot.y*h,radius);
-                      dotLayer.graphics.endFill();
-                  }
-                  layer.addChild(dotLayer);'''+s[pos:]
-          p.write_text(s)
           def edit(path,old,new):
               p=Path(path)
               s=p.read_text()
@@ -501,7 +494,7 @@ jobs:
               p.write_text(s.replace(old,new,1))
           edit('source/states/MainMenuState.hx','if (controls.ACCEPT || (FlxG.mouse.justPressed && FlxG.mouse.overlaps(menuItems.members[curSelected])))','''var tappedMenu = false;
                       #if ios
-                      for (touch in FlxG.touches.list) if (touch.justPressed) {
+                      for (touch in FlxG.touches.list) if (touch.justPressed && !controls.BACK) {
                           for (spr in menuItems.members) if (spr != null && touch.overlaps(spr,spr.camera)) {
                               changeItem(spr.ID-curSelected);
                               tappedMenu = true;
@@ -509,10 +502,10 @@ jobs:
                           }
                       }
                       #end
-                      if (controls.ACCEPT || tappedMenu || (FlxG.mouse.justPressed && FlxG.mouse.overlaps(menuItems.members[curSelected])))''')
+                      if (!controls.BACK && (controls.ACCEPT || tappedMenu))''')
           edit('source/online/states/OnlineState.hx','if (controls.ACCEPT || (FlxG.mouse.justPressed && mouseInItems)) {','''var tappedItem = false;
                       #if ios
-                      for (touch in FlxG.touches.list) if (touch.justPressed) {
+                      for (touch in FlxG.touches.list) if (touch.justPressed && !controls.BACK) {
                           for (item in items) if (touch.overlaps(item,item.camera)) {
                               changeSelection(item.ID-curSelected);
                               tappedItem = true;
@@ -520,7 +513,7 @@ jobs:
                           }
                       }
                       #end
-                      if (controls.ACCEPT || tappedItem || (FlxG.mouse.justPressed && mouseInItems)) {''')
+                      if (!controls.BACK && (controls.ACCEPT || tappedItem)) {''')
           edit('source/backend/Paths.hx',"var gottenPath:String = getPath('$path/$key.$SOUND_EXT', SOUND, library);",'''var gottenPath:String = getPath('$path/$key.$SOUND_EXT', SOUND, library);
                   #if ios
                   var assetPath = path == "songs" ? 'songs:assets/songs/$key.$SOUND_EXT' : gottenPath;
@@ -531,11 +524,11 @@ jobs:
                   var bundled:Sound = null;
                   try {
                       if (OpenFlAssets.exists(assetPath,SOUND) || OpenFlAssets.exists(assetPath,MUSIC))
-                          bundled = OpenFlAssets.getSound(assetPath);
+                          bundled = OpenFlAssets.getSound(assetPath, false);
                   } catch (e:Dynamic) { Log.warn("iOS audio asset: " + Std.string(e)); }
                   if (bundled == null || bundled.length <= 0) {
                       var relative = assetPath.substring(assetPath.indexOf(":")+1);
-                      var absolute = haxe.io.Path.join([openfl.filesystem.File.applicationDirectory.nativePath,relative]);
+                      var absolute = haxe.io.Path.join([lime.system.System.applicationDirectory,relative]);
                       try {
                           if (FileSystem.exists(absolute)) bundled = Sound.fromFile(absolute);
                       } catch (e:Dynamic) { Log.warn("iOS audio file: " + Std.string(e)); }
@@ -549,9 +542,145 @@ jobs:
           edit('source/states/MainMenuState.hx','FlxG.mouse.visible = true;', '''#if ios
                   if (FlxG.sound.music == null || !FlxG.sound.music.playing) states.TitleState.playFreakyMusic(0.7);
                   #end
-                  FlxG.mouse.visible = true;''')
+                  FlxG.mouse.visible = false;''')
           edit('source/states/MainMenuState.hx','if (FlxG.sound.music.volume < 0.8)','if (FlxG.sound.music != null && FlxG.sound.music.volume < 0.8)')
           edit('source/online/states/OnlineState.hx','presenceInfo.visible = false;', 'if (presenceInfo != null) presenceInfo.visible = false;')
+          title = 'source/states/TitleState.hx'
+          edit(title,'states.TitleState.playFreakyMusic(0);','states.TitleState.playFreakyMusic(0.7);')
+          edit(title,'add(titleText);','''add(titleText);
+                  titleText.visible = false;
+                  var tapHint = new FlxText(0, FlxG.height*.81, FlxG.width, "TAP TO START", 38);
+                  tapHint.setFormat("VCR OSD Mono",38,FlxColor.WHITE,CENTER,FlxTextBorderStyle.OUTLINE,FlxColor.BLACK);
+                  tapHint.borderSize = 3;
+                  add(tapHint);''')
+          p = Path(title)
+          p.write_text(p.read_text().replace('FlxG.sound.music.fadeIn(4, 0, 0.7);','if (FlxG.sound.music != null) FlxG.sound.music.fadeIn(1, FlxG.sound.music.volume, 0.7);'))
+          opt = 'source/options/OptionsState.hx'
+          edit(opt, 'add(back);', 'back.visible = false;')
+          edit(opt, 'else if (controls.ACCEPT || FlxG.mouse.justPressed) openSelectedSubstate(options[curSelected]);', '''else {
+                      for (touch in FlxG.touches.list) if (touch.justPressed) {
+                          for (i => spr in grpOptions) if (spr != null && touch.overlaps(spr,spr.camera)) {
+                              changeSelection(i-curSelected);
+                              openSelectedSubstate(options[curSelected]);
+                              return;
+                          }
+                      }
+                  }''')
+          free = 'source/states/FreeplayState.hx'
+          p = Path(free)
+          s = p.read_text()
+          for old,new in [
+              ('PRESS F TO SEARCH','SWIPE TO BROWSE'),
+              ('ACCEPT to select a random song / SPACE to select without loading / CTRL to select song group','Swipe up or down to browse. Tap the check to pick a random song.'),
+              ('ACCEPT to enter the Song / Use your Arrow Keys to change the Difficulty','Swipe left or right for difficulty. Tap the check to play.'),
+              (' / TAB to select your character!', ''),
+              ('ACCEPT to open Gameplay Modifers Menu','Tap the check for gameplay modifiers'),
+              ('ACCEPT to load a Replay data file','Tap the check to load a replay'),
+              ('ACCEPT to reset Score and Accuracy of this Song','Tap the check to reset this score and accuracy'),
+              ("LEFT or RIGHT to Flip Pages / ACCEPT to view Player's replay of this song","Swipe left or right for pages. Tap the check to watch a replay."),
+              ('LEFT or RIGHT to Switch Time / ACCEPT to view this leaderboard in browser','Swipe left or right for time. Tap the check to open the leaderboard.'),
+              (' / BACK to return to Songs', '  |  Tap the back arrow for songs')
+          ]:
+              assert old in s,old
+              s=s.replace(old,new)
+          s=s.replace('if (chatBox == null)\n\t\t\t\tinfoText.text += \'\';','')
+          s=s.replace('if (chatBox == null)\n\t\t\t\t\t\tinfoText.text += \'\';','')
+          p.write_text(s)
+          edit(free, next(line.strip() for line in s.splitlines() if 'ACCEPT to select the Song /' in line), 'infoText.text = "Swipe up or down to browse. Tap the check to preview.";')
+
+          room = 'source/online/states/FindRoomState.hx'
+          edit(room,'if (v >= items.length)', 'if (items == null || items.length == 0) return selected = 0;\n        if (v >= items.length)')
+          edit(room,'ACCEPT - Enter selected room.', 'Tap a room to join, or swipe and tap the check.')
+          edit(room,'FlxG.sound.music.volume = 1;', 'if (FlxG.sound.music != null) FlxG.sound.music.volume = 1;')
+          edit(room,'var lastCode = null;', '''if (wLoading) LoadingScreen.toggle(false);
+                          var lastCode = null;''')
+          p = Path(room)
+          s = p.read_text()
+          i=s.index('if (err != null) {',s.index('items.clear();'))
+          j=s.index('var i = 0;',i)
+          s=s[:i]+'''if (err != null || rooms == null) {
+                              emptyMessage.text = "Could not load rooms. Retrying in 5 seconds...";
+                              emptyMessage.visible = true;
+                              selected = 0;
+                              return;
+                          }
+                          emptyMessage.text = "No public rooms right now. Checking every 5 seconds.";
+                          '''+s[j:]
+          p.write_text(s)
+          edit(room, 'if (FlxG.mouse.overlaps(hitbox) && (FlxG.mouse.deltaX != 0 || FlxG.mouse.deltaY != 0 || FlxG.mouse.justPressed)) {', '''var tappedRoom = false;
+                  for (touch in FlxG.touches.list) if (touch.justPressed && touch.overlaps(hitbox,camera)) {
+                      tappedRoom = true;
+                      break;
+                  }
+                  if (tappedRoom) {''')
+          edit(room, 'FindRoomState.instance.controls.ACCEPT || (FlxG.mouse.justPressed && FlxG.mouse.overlaps(hitbox))','FindRoomState.instance.controls.ACCEPT || tappedRoom')
+
+          # Let OpenFL bring up the iPhone keyboard just for room code entry.
+          online = 'source/online/states/OnlineState.hx'
+          edit(online, 'var inputWait = false;', '''var inputWait = false;
+              var roomInput:openfl.text.TextField;
+
+              function showRoomInput():Void {
+                  inputWait = true;
+                  roomInput = new openfl.text.TextField();
+                  roomInput.type = openfl.text.TextFieldType.INPUT;
+                  roomInput.defaultTextFormat = new openfl.text.TextFormat("_sans", 25, 0xFFFFFF, true);
+                  roomInput.background = true;
+                  roomInput.backgroundColor = 0x18254A;
+                  roomInput.border = true;
+                  roomInput.borderColor = 0x65BFFF;
+                  roomInput.width = FlxG.stage.stageWidth * .55;
+                  roomInput.height = 40;
+                  roomInput.x = (FlxG.stage.stageWidth-roomInput.width)*.5;
+                  roomInput.y = FlxG.stage.stageHeight*.12;
+                  roomInput.maxChars = 64;
+                  roomInput.multiline = false;
+                  roomInput.text = daCoomCode;
+                  FlxG.stage.addChild(roomInput);
+                  FlxG.stage.focus = roomInput;
+                  roomInput.setSelection(daCoomCode.length,daCoomCode.length);
+                  itemDesc.text = "Type the code and tap JOIN CODE.";
+                  itemDesc.screenCenter(X);
+              }
+
+              function hideRoomInput():Void {
+                  inputWait = false;
+                  if (roomInput != null) {
+                      if (FlxG.stage.focus == roomInput) FlxG.stage.focus = null;
+                      if (roomInput.parent != null) roomInput.parent.removeChild(roomInput);
+                      roomInput = null;
+                  }
+              }''')
+          edit(online, 'override function destroy() {','override function destroy() {\n        hideRoomInput();')
+          edit(online, 'if (disableInput) return;', '''if (disableInput) return;
+                  if (inputWait && roomInput != null) {
+                      daCoomCode = roomInput.text.trim().toUpperCase();
+                      if (controls.BACK) {
+                          hideRoomInput();
+                          changeSelection(0);
+                          return;
+                      }
+                      for (touch in FlxG.touches.list) if (touch.justPressed && touch.overlaps(items.members[0],camera)) {
+                          if (daCoomCode.length > 0) {
+                              hideRoomInput();
+                              enterInput();
+                          }
+                          return;
+                      }
+                  }''')
+          edit(online, 'if (FlxG.mouse.justPressed && inputWait) {','if (FlxG.mouse.justPressed && inputWait && roomInput == null) {')
+          edit(online, 'case "join":\n\t\t\t\t\t\tinputWait = true;', 'case "join":\n                        showRoomInput();')
+          edit(online, 'if (!inputWait) return;', '''if (!inputWait) return;
+                  if (roomInput != null) {
+                      if (e.keyCode == 13) {
+                          daCoomCode = roomInput.text.trim().toUpperCase();
+                          if (daCoomCode.length > 0) {
+                              hideRoomInput();
+                              enterInput();
+                          }
+                      }
+                      return;
+                  }''')
           PY
       - name: Compile for physical iPhone (unsigned)
         run: |
@@ -571,6 +700,12 @@ jobs:
           xcrun lipo "$app/$executable" -verify_arch arm64
           xcrun vtool -show-build "$app/$executable" | tee /tmp/psych-platform.txt
           grep -Eiq 'platform[[:space:]]+(IOS|2)([[:space:]]|$)|LC_VERSION_MIN_IPHONEOS' /tmp/psych-platform.txt
+          # Make sure the iPhone app actually contains audio and both parts of the button atlas.
+          for audio in music/freakyMenu sounds/confirmMenu sounds/scrollMenu sounds/cancelMenu songs/tutorial/Inst; do
+            test "$(head -c 4 "$app/assets/$audio.ogg")" = OggS || { echo "::error::Missing or invalid $audio.ogg"; exit 1; }
+          done
+          for part in png xml; do test -s "$app/assets/shared/images/noteSkins/NOTE_assets.$part"; done
+          echo "Verified menu music, three menu sounds, tutorial instrumental and button atlas"
           mkdir -p package/Payload output
           cp -R "$app" package/Payload/
           (cd package && /usr/bin/zip -qry -y ../output/PsychOnline-0.14.9-unsigned.ipa Payload)
@@ -580,4 +715,5 @@ jobs:
         with:
           name: PsychOnline-iOS
           path: output/PsychOnline-0.14.9-unsigned.ipa
+          compression-level: 0
           if-no-files-found: error
